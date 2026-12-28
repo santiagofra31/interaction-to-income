@@ -1,8 +1,11 @@
 """
 Main entry point for the Telegram bot.
 MVP Phase 3+4+5+6+7+8: /start, mandatory channels, scoring, reactions, income, referrals.
+Supports both local execution and GitHub Actions with self-restart.
 """
+import asyncio
 import logging
+import os
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
     Application,
@@ -434,8 +437,14 @@ def main() -> None:
         message_reaction_types=MessageReactionHandler.MESSAGE_REACTION_UPDATED,
     ))
 
-    logger.info("Bot is running. Press Ctrl+C to stop.")
-    app.run_polling(allowed_updates=Update.ALL_TYPES)
+    # Run with timeout for GitHub Actions, or normally locally
+    if os.getenv("GITHUB_ACTIONS") == "true":
+        from bot.runner import run_with_timeout
+        logger.info("Running under GitHub Actions with self-restart")
+        asyncio.run(run_with_timeout(app))
+    else:
+        logger.info("Bot is running. Press Ctrl+C to stop.")
+        app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
 if __name__ == "__main__":
