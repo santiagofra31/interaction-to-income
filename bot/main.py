@@ -149,7 +149,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     finally:
         db.close()
 
-    # Process referral parameter (e.g. /start REF123 or /start 123456789)
+    # Process referral parameter
     if is_new_user and context.args:
         ref_arg = context.args[0]
         ref_id_str = ref_arg.replace("REF", "") if ref_arg.startswith("REF") else ref_arg
@@ -229,7 +229,6 @@ async def check_membership_callback(
         )
         return
 
-    # Membership confirmed → pay referral reward if applicable
     reward = pay_referral_reward(user.id)
     if reward > 0:
         db = SessionLocal()
@@ -349,10 +348,7 @@ async def income_command(
 async def group_message_handler(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:
-    """
-    Handle messages in groups.
-    Silent by default: only awards reward, no reply.
-    """
+    """Handle messages in groups (silent)."""
     message = update.message
     if message is None or message.text is None:
         return
@@ -456,7 +452,7 @@ async def send_daily_reports(bot):
     """Send daily reports to all registered groups."""
     db = SessionLocal()
     try:
-        groups = db.query(Group).filter(Group.is_active == True).all()  # noqa: E712
+        groups = db.query(Group).filter(Group.is_active == True).all()
     finally:
         db.close()
 
@@ -465,9 +461,8 @@ async def send_daily_reports(bot):
         try:
             stats = get_group_daily_stats(group.telegram_group_id, today)
             if stats["active_users"] == 0 and stats["valid_messages"] == 0:
-                continue  # No activity, skip
+                continue
 
-            # Check if report already sent
             db = SessionLocal()
             try:
                 existing = (
@@ -485,14 +480,12 @@ async def send_daily_reports(bot):
 
             text = generate_report_text(group.title or "گروه", stats)
 
-            # Send to group (default behavior)
             await bot.send_message(
                 chat_id=group.telegram_group_id,
                 text=text,
                 parse_mode="HTML",
             )
 
-            # Save report to DB
             save_and_get_report(group.telegram_group_id, today, text)
             db = SessionLocal()
             try:
@@ -557,7 +550,7 @@ def main() -> None:
         ChatMemberHandler.MY_CHAT_MEMBER,
     ))
 
-    # Start scheduler for daily reports (23:59 Tehran time)
+    # Create scheduler (not started yet; started inside event loop)
     scheduler = AsyncIOScheduler(timezone="Asia/Tehran")
     scheduler.add_job(
         send_daily_reports,
@@ -566,16 +559,21 @@ def main() -> None:
         minute=59,
         args=[app.bot],
     )
-    scheduler.start()
-    logger.info("Daily report scheduler started (23:59 Asia/Tehran)")
 
     # Run with timeout for GitHub Actions, or normally locally
     if os.getenv("GITHUB_ACTIONS") == "true":
         from bot.runner import run_with_timeout
         logger.info("Running under GitHub Actions with self-restart")
-        asyncio.run(run_with_timeout(app))
+        asyncio.run(run_with_timeout(app, scheduler))
     else:
         logger.info("Bot is running. Press Ctrl+C to stop.")
+        # Python 3.14: create event loop explicitly
+        try:
+            loop = asyncio.get_event_loop()
+        except RuntimeError:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+        scheduler.start()
         app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 

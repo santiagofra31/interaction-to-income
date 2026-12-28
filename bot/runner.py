@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 MAX_RUNTIME = int(os.getenv("MAX_RUNTIME_SECONDS", "19200"))  # 5h20m
 
 
-async def run_with_timeout(app):
+async def run_with_timeout(app, scheduler=None):
     """Run the bot, then cleanly stop and trigger next run."""
     stop_event = asyncio.Event()
 
@@ -23,6 +23,11 @@ async def run_with_timeout(app):
 
     signal.signal(signal.SIGTERM, handle_signal)
     signal.signal(signal.SIGINT, handle_signal)
+
+    # Start scheduler inside event loop (Python 3.14 compatible)
+    if scheduler is not None:
+        scheduler.start()
+        logger.info("Scheduler started inside event loop")
 
     # Start polling in background
     polling_task = asyncio.create_task(app.run_polling())
