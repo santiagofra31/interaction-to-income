@@ -1,11 +1,14 @@
 """
 Main entry point for the Telegram bot.
-MVP Phase 3+4+5+6+7+8: /start, mandatory channels, scoring, reactions, income, referrals.
+MVP Phase 3+4+5+6+7+8+9: /start, mandatory channels, scoring, reactions,
+income, referrals, daily reports, group auto-registration.
 Supports both local execution and GitHub Actions with self-restart.
 """
 import asyncio
 import logging
 import os
+from datetime import date, timedelta, timezone
+
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
     Application,
@@ -13,13 +16,17 @@ from telegram.ext import (
     CallbackQueryHandler,
     MessageHandler,
     MessageReactionHandler,
+    ChatMemberHandler,
     ContextTypes,
     filters,
 )
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from core.config import settings
 from core.database import SessionLocal
 from core.models.user import User
+from core.models.group import Group
+from core.models.daily_report import DailyReport
 from services.mandatory_channel import get_missing_channels
 from services.scoring import award_message_reward
 from services.reaction import POSITIVE_REACTIONS, process_reaction
@@ -28,6 +35,11 @@ from services.referral import (
     register_referral,
     pay_referral_reward,
     get_referral_stats,
+)
+from services.daily_report import (
+    get_group_daily_stats,
+    generate_report_text,
+    save_and_get_report,
 )
 
 # Logging setup
@@ -47,6 +59,9 @@ CB_INVITE = "show_invite"
 
 # Referral reward (Toman)
 INVITE_REWARD = 10000
+
+# Tehran timezone
+TEHRAN_TZ = timezone(timedelta(hours=3, minutes=30))
 
 
 def build_channels_keyboard(channels) -> InlineKeyboardMarkup:
@@ -401,6 +416,107 @@ async def reaction_handler(
             break
 
 
+async def handle_my_chat_member(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Register group automatically when bot is added as admin or member."""
+    chat_member = update.my_chat_member
+    if chat_member is None:
+        return
+
+    chat = chat_member.chat
+    if chat.type not in ("group", "supergroup"):
+        return
+
+    new_status = chat_member.new_chat_member.status
+    if new_status not in ("administrator", "member"):
+        return
+
+    db = SessionLocal()
+    try:
+        group = db.query(Group).filter(
+            Group.telegram_group_id == chat.id
+        ).first()
+        if group is None:
+            group = Group(
+                telegram_group_id=chat.id,
+                title=chat.title,
+                username=chat.username,
+                settings={"report_to_group": True, "report_enabled": True},
+                is_active=True,
+            )
+            db.add(group)
+            db.commit()
+            logger.info(f"Group registered: {chat.id} ({chat.title})")
+    finally:
+        db.close()
+
+
+async def send_daily_reports(bot):
+    """Send daily reports to all registered groups."""
+    db = SessionLocal()
+    try:
+        groups = db.query(Group).filter(Group.is_active == True).all()  # noqa: E712
+    finally:
+        db.close()
+
+    today = date.today()
+    for group in groups:
+        try:
+            stats = get_group_daily_stats(group.telegram_group_id, today)
+            if stats["active_users"] == 0 and stats["valid_messages"] == 0:
+                continue  # No activity, skip
+
+            # Check if report already sent
+            db = SessionLocal()
+            try:
+                existing = (
+                    db.query(DailyReport)
+                    .filter(
+                        DailyReport.group_id == group.telegram_group_id,
+                        DailyReport.report_date == today,
+                    )
+                    .first()
+                )
+                if existing and existing.sent_to_group:
+                    continue
+            finally:
+                db.close()
+
+            text = generate_report_text(group.title or "گروه", stats)
+
+            # Send to group (default behavior)
+            await bot.send_message(
+                chat_id=group.telegram_group_id,
+                text=text,
+                parse_mode="HTML",
+            )
+
+            # Save report to DB
+            save_and_get_report(group.telegram_group_id, today, text)
+            db = SessionLocal()
+            try:
+                report = (
+                    db.query(DailyReport)
+                    .filter(
+                        DailyReport.group_id == group.telegram_group_id,
+                        DailyReport.report_date == today,
+                    )
+                    .first()
+                )
+                if report:
+                    report.sent_to_group = True
+                    db.commit()
+            finally:
+                db.close()
+
+            logger.info(f"Daily report sent to group {group.telegram_group_id}")
+        except Exception as e:
+            logger.error(
+                f"Error sending daily report to group {group.telegram_group_id}: {e}"
+            )
+
+
 def main() -> None:
     """Start the bot."""
     if not settings.BOT_TOKEN:
@@ -436,6 +552,22 @@ def main() -> None:
         reaction_handler,
         message_reaction_types=MessageReactionHandler.MESSAGE_REACTION_UPDATED,
     ))
+    app.add_handler(ChatMemberHandler(
+        handle_my_chat_member,
+        ChatMemberHandler.MY_CHAT_MEMBER,
+    ))
+
+    # Start scheduler for daily reports (23:59 Tehran time)
+    scheduler = AsyncIOScheduler(timezone="Asia/Tehran")
+    scheduler.add_job(
+        send_daily_reports,
+        "cron",
+        hour=23,
+        minute=59,
+        args=[app.bot],
+    )
+    scheduler.start()
+    logger.info("Daily report scheduler started (23:59 Asia/Tehran)")
 
     # Run with timeout for GitHub Actions, or normally locally
     if os.getenv("GITHUB_ACTIONS") == "true":

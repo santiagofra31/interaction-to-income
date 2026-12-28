@@ -54,5 +54,5 @@ def init_db():
     from core.models import activity  # noqa: F401
     from core.models import reaction  # noqa: F401
     from core.models import referral  # noqa: F401
-
+    from core.models import daily_report  # noqa: F401
     Base.metadata.create_all(bind=engine)
