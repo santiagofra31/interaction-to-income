@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>پنل مدیریت — تعامل تا درآمد</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <header>
+        <h1>پنل مدیریت تعامل تا درآمد</h1>
+    </header>
+
+    <main>
+        <section id="dashboard">
+            <h2>📊 داشبورد</h2>
+            <div id="stats-grid" class="grid"></div>
+        </section>
+
+        <section id="channels">
+            <h2>📢 کانال‌های اجباری</h2>
+            <div id="channels-list"></div>
+            <form id="add-channel-form">
+                <h3>افزودن کانال جدید</h3>
+                <input type="number" id="ch-id" placeholder="Channel ID (مثلاً -1004444232202)" required>
+                <input type="text" id="ch-username" placeholder="Username (بدون @)">
+                <input type="text" id="ch-title" placeholder="عنوان">
+                <input type="text" id="ch-link" placeholder="لینک دعوت">
+                <button type="submit">افزودن</button>
+            </form>
+        </section>
+    </main>
+
+    <script>
+        // Load dashboard stats
+        async function loadStats() {
+            const res = await fetch('/api/dashboard/stats');
+            const data = await res.json();
+            const grid = document.getElementById('stats-grid');
+            grid.innerHTML = `
+                <div class="stat-card"><span class="num">${data.total_users}</span><span>کاربران</span></div>
+                <div class="stat-card"><span class="num">${data.total_groups}</span><span>گروه‌ها</span></div>
+                <div class="stat-card"><span class="num">${data.active_groups}</span><span>گروه‌های فعال</span></div>
+                <div class="stat-card"><span class="num">${data.total_reward.toLocaleString()}</span><span>اعتبار توزیع‌شده (تومان)</span></div>
+                <div class="stat-card"><span class="num">${data.total_activities}</span><span>فعالیت‌ها</span></div>
+                <div class="stat-card"><span class="num">${data.paid_referrals}/${data.total_referrals}</span><span>دعوت‌های موفق</span></div>
+            `;
+        }
+
+        // Load channels
+        async function loadChannels() {
+            const res = await fetch('/api/channels/list');
+            const channels = await res.json();
+            const list = document.getElementById('channels-list');
+            if (channels.length === 0) {
+                list.innerHTML = '<p>هیچ کانالی ثبت نشده است.</p>';
+                return;
+            }
+            list.innerHTML = channels.map(ch => `
+                <div class="channel-item ${ch.is_active ? '' : 'inactive'}">
+                    <span><b>${ch.title || ch.username || ch.channel_id}</b> (${ch.channel_id})</span>
+                    <button onclick="toggleChannel(${ch.channel_id})">${ch.is_active ? 'غیرفعال' : 'فعال'}</button>
+                    <button onclick="deleteChannel(${ch.channel_id})">حذف</button>
+                </div>
+            `).join('');
+        }
+
+        async function toggleChannel(id) {
+            await fetch(`/api/channels/toggle/${id}`, { method: 'POST' });
+            loadChannels();
+        }
+
+        async function deleteChannel(id) {
+            if (!confirm('حذف کانال؟')) return;
+            await fetch(`/api/channels/delete/${id}`, { method: 'DELETE' });
+            loadChannels();
+        }
+
+        document.getElementById('add-channel-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const body = {
+                channel_id: parseInt(document.getElementById('ch-id').value),
+                username: document.getElementById('ch-username').value || null,
+                title: document.getElementById('ch-title').value || null,
+                invite_link: document.getElementById('ch-link').value || null,
+            };
+            const res = await fetch('/api/channels/add', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+            });
+            if (res.ok) {
+                document.getElementById('add-channel-form').reset();
+                loadChannels();
+            } else {
+                alert('خطا: ' + (await res.json()).detail);
+            }
+        });
+
+        loadStats();
+        loadChannels();
+    </script>
+</body>
+</html>
